@@ -46,7 +46,10 @@
 #include <QActionGroup>
 #include <QBoxLayout>
 #include <QCursor>
+#include <QFile>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLinearGradient>
 #include <QMenu>
@@ -3164,38 +3167,62 @@ void KateViewSchemaAction::rebuildMenu()
     m_group = new QActionGroup(menu());
     m_group->setExclusive(true);
 
-    // sortedThemes() already orders by translatedName (case-insensitive).
+    struct ThemeEntry {
+        QString id;
+        QString label;
+        QString group;
+    };
+
+    // Optional metadata.group from the .theme JSON (not from the display name),
+    // so Name/translatedName stay independently translatable.
+    auto themeGroupOf = [](const KSyntaxHighlighting::Theme &theme) -> QString {
+        const QString path = theme.filePath();
+        if (path.isEmpty()) {
+            return {};
+        }
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            return {};
+        }
+        const QJsonObject metadata = QJsonDocument::fromJson(file.readAll()).object().value(QLatin1String("metadata")).toObject();
+        return metadata.value(QLatin1String("group")).toString();
+    };
+
+    QList<ThemeEntry> entries;
     const auto themes = KateHlManager::self()->sortedThemes();
+    entries.reserve(themes.size());
     for (const auto &theme : themes) {
-        const QString fullName = theme.translatedName();
-        if (fullName.isEmpty() || names.contains(fullName)) {
+        const QString label = theme.translatedName();
+        if (label.isEmpty() || names.contains(label)) {
             continue;
         }
-        names << fullName;
+        names << label;
+        entries.push_back({theme.name(), label, themeGroupOf(theme)});
+    }
 
-        QString group;
-        QString leaf = fullName;
-        const int slash = fullName.indexOf(QLatin1Char('/'));
-        if (slash > 0 && slash + 1 < fullName.size()) {
-            group = fullName.left(slash);
-            leaf = fullName.mid(slash + 1);
+    std::sort(entries.begin(), entries.end(), [](const ThemeEntry &left, const ThemeEntry &right) {
+        const int groupCmp = QString::localeAwareCompare(left.group, right.group);
+        if (groupCmp != 0) {
+            return groupCmp < 0;
         }
+        return QString::localeAwareCompare(left.label, right.label) < 0;
+    });
 
+    for (const ThemeEntry &entry : entries) {
         QMenu *parentMenu = menu();
-        if (!group.isEmpty()) {
-            auto it = std::find(subMenusName.begin(), subMenusName.end(), group);
+        if (!entry.group.isEmpty()) {
+            auto it = std::find(subMenusName.begin(), subMenusName.end(), entry.group);
             if (it == subMenusName.end()) {
-                subMenusName.push_back(group);
-                // Themes are name-sorted, so first-seen group order follows group name order.
-                subMenus.push_back(parentMenu->addMenu(group));
+                subMenusName.push_back(entry.group);
+                subMenus.push_back(parentMenu->addMenu(entry.group));
                 it = --subMenusName.end();
             }
             const auto m = std::distance(subMenusName.begin(), it);
             parentMenu = subMenus.at(m);
         }
 
-        QAction *a = parentMenu->addAction(leaf, this, &KateViewSchemaAction::setSchema);
-        a->setData(theme.name());
+        QAction *a = parentMenu->addAction(entry.label, this, &KateViewSchemaAction::setSchema);
+        a->setData(entry.id);
         a->setCheckable(true);
         a->setActionGroup(m_group);
     }
